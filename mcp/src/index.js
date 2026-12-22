@@ -297,12 +297,13 @@ async function refreshGitLabToken(refreshToken) {
   return data;
 }
 
-async function issueMcpAccessToken(gitlabToken, expiresIn, clientId) {
+async function issueMcpAccessToken(gitlabToken, expiresIn, clientId, resource = BASE_URL + '/mcp') {
   const token = randomId(32);
   const expiresAt = Date.now() + Math.max(60, Number(expiresIn || 7200) - 60) * 1000;
   await setRecord('oauth_access', sha(token), {
-    sealed: seal({ gitlabAccessToken: gitlabToken, clientId, expiresAt }),
+    sealed: seal({ gitlabAccessToken: gitlabToken, clientId, resource, expiresAt }),
     clientId,
+    resource,
     expiresAt
   });
   return { access_token: token, token_type: 'Bearer', expires_in: Math.max(60, Math.floor((expiresAt - Date.now()) / 1000)) };
@@ -319,6 +320,10 @@ async function getGitLabAccessToken(req, res) {
   const record = await getRecord('oauth_access', sha(match[1]));
   if (!record) { authChallenge(res); return null; }
   const payload = unseal(record.sealed);
+  if (payload.resource && !validResource(payload.resource)) {
+    authChallenge(res);
+    return null;
+  }
   if (payload.expiresAt <= Date.now()) {
     await deleteRecord('oauth_access', sha(match[1])).catch(() => {});
     authChallenge(res);
@@ -491,7 +496,7 @@ app.post('/oauth/token', async (req, res) => {
         return res.status(400).json({ error: 'invalid_target' });
       }
       await deleteRecord('oauth_codes', sha(code));
-      const access = await issueMcpAccessToken(data.gitlabAccessToken, data.expiresIn, clientId);
+      const access = await issueMcpAccessToken(data.gitlabAccessToken, data.expiresIn, clientId, data.resource || BASE_URL + '/mcp');
       const refreshToken = randomId(32);
       await setRecord('oauth_refresh', sha(refreshToken), {
         sealed: seal({ clientId, resource: data.resource || BASE_URL + '/mcp', gitlabRefreshToken: data.gitlabRefreshToken }),
@@ -520,7 +525,7 @@ app.post('/oauth/token', async (req, res) => {
         clientId,
         createdAt: refreshRecord.createdAt || Date.now()
       });
-      const access = await issueMcpAccessToken(rotated.access_token, rotated.expires_in || 7200, clientId);
+      const access = await issueMcpAccessToken(rotated.access_token, rotated.expires_in || 7200, clientId, refreshData.resource || BASE_URL + '/mcp');
       return res.json({ ...access, refresh_token: refreshToken, scope: 'gitlab' });
     }
     return res.status(400).json({ error: 'unsupported_grant_type' });
