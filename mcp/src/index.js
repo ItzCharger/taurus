@@ -162,8 +162,8 @@ function geminiRedirectUriAllowed(uri) {
   try {
     const parsed = new URL(uri);
     return parsed.protocol === 'https:' &&
-      /^oauth-redirect(?:-sandbox|-test)?\\.googleusercontent\\.com$/.test(parsed.hostname) &&
-      /^\\/(?:r|a)\\/[^/]+\\/?$/.test(parsed.pathname);
+      /^oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com$/.test(parsed.hostname) &&
+      /^\/(?:r|a)\/[^/]+\/?$/.test(parsed.pathname);
   } catch { return false; }
 }
 
@@ -172,7 +172,7 @@ function chatGptRedirectUriAllowed(uri) {
     const parsed = new URL(uri);
     return parsed.protocol === 'https:' && parsed.hostname === 'chatgpt.com' &&
       (parsed.pathname === '/connector_platform_oauth_redirect' ||
-       /^\\/connector\\/oauth\\/[A-Za-z0-9_-]+$/.test(parsed.pathname));
+       /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(parsed.pathname));
   } catch { return false; }
 }
 
@@ -192,8 +192,15 @@ function validateClient(clientId, secret, authMethod) {
 
 async function validateOAuthClient(clientId, secret, authMethod) {
   if (validateClient(clientId, secret, authMethod)) return { valid: true, clientType: 'dcr' };
-  if (typeof clientId !== 'string' || !/^https:\\/\\/chatgpt\\.com\\/oauth\\/(?:[A-Za-z0-9_-]+\\/)?client\\.json$/.test(clientId) ||
-      authMethod !== 'none') return { valid: false };
+  if (typeof clientId !== 'string' || authMethod !== 'none') return { valid: false };
+  let metadataUrl;
+  try {
+    metadataUrl = new URL(clientId);
+  } catch { return { valid: false }; }
+  if (metadataUrl.protocol !== 'https:' || metadataUrl.hostname !== 'chatgpt.com' ||
+      !/^\\/oauth\\/(?:[A-Za-z0-9_-]+\\/)?client\\.json$/.test(metadataUrl.pathname)) {
+    return { valid: false };
+  }
   try {
     const response = await fetch(clientId, {
       headers: { Accept: 'application/json' },
@@ -225,7 +232,7 @@ function readClientCredentials(req) {
   return {
     clientId: String(req.body?.client_id || ''),
     secret: String(req.body?.client_secret || ''),
-    method: String(req.body?.client_secret ? 'client_secret_post' : 'none')
+    method: String(req.body?.client_assertion ? 'private_key_jwt' : (req.body?.client_secret ? 'client_secret_post' : 'none'))
   };
 }
 
@@ -395,6 +402,13 @@ app.get('/oauth/authorize', async (req, res) => {
   };
   if (Object.values(authorizationChecks).some((valid) => !valid)) {
     console.warn('Rejected OAuth authorization request:', authorizationChecks);
+    if (client.valid && redirectUriAllowed(redirectUri) && state) {
+      const redirect = new URL(redirectUri);
+      redirect.searchParams.set('error', 'invalid_request');
+      redirect.searchParams.set('state', state);
+      redirect.searchParams.set('iss', BASE_URL);
+      return res.redirect(302, redirect.toString());
+    }
     return res.status(400).send('Invalid OAuth authorization request.');
   }
   const stateId = randomId(24);
@@ -433,6 +447,7 @@ app.get('/oauth/gitlab/callback', async (req, res) => {
         clientId: state.clientId,
         redirectUri: state.redirectUri,
         challenge: state.challenge,
+        resource: state.resource || BASE_URL + '/mcp',
         gitlabAccessToken: tokens.access_token,
         gitlabRefreshToken: tokens.refresh_token,
         expiresIn: tokens.expires_in || 7200
