@@ -197,8 +197,10 @@ async function validateOAuthClient(clientId, secret, authMethod) {
   try {
     metadataUrl = new URL(clientId);
   } catch { return { valid: false }; }
-  if (metadataUrl.protocol !== 'https:' || metadataUrl.hostname !== 'chatgpt.com' ||
-      !/^\\/oauth\\/(?:[A-Za-z0-9_-]+\\/)?client\\.json$/.test(metadataUrl.pathname)) {
+  const pathParts = metadataUrl.pathname.split('/').filter(Boolean);
+  const validMetadataPath = (pathParts.length === 2 && pathParts[0] === 'oauth' && pathParts[1] === 'client.json') ||
+    (pathParts.length === 3 && pathParts[0] === 'oauth' && /^[A-Za-z0-9_-]+$/.test(pathParts[1]) && pathParts[2] === 'client.json');
+  if (metadataUrl.protocol !== 'https:' || metadataUrl.hostname !== 'chatgpt.com' || !validMetadataPath) {
     return { valid: false };
   }
   try {
@@ -457,6 +459,7 @@ app.get('/oauth/gitlab/callback', async (req, res) => {
     const redirect = new URL(state.redirectUri);
     redirect.searchParams.set('code', code);
     redirect.searchParams.set('state', state.state);
+    redirect.searchParams.set('iss', BASE_URL);
     return res.redirect(302, redirect.toString());
   } catch (error) {
     console.error('GitLab OAuth callback failed:', error.message);
